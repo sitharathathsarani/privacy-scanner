@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy &amp; GDPR/PDPA Scanner</title>
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--text:#1b1f24;--muted:#667;--line:#e3e6ea;--accent:#2a5bd7;--fail:#c0392b;--warn:#d68910;--pass:#1e8449;--info:#7f8c8d}
+@media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1d2127;--text:#e8eaed;--muted:#9aa3ad;--line:#2d333b;--accent:#6c9bff}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}
+main{max-width:860px;margin:0 auto;padding:32px 16px}
+h1{font-size:24px;margin:0 0 4px}p.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.row{display:flex;gap:8px}
+input{flex:1;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:15px}
+button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-size:15px;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}button.alt{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+#score{font-size:44px;font-weight:700}.pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;color:#fff;margin-right:8px}
+.f{padding:8px 0;border-bottom:1px solid var(--line)}.f:last-child{border:0}.ref,.det{color:var(--muted);font-size:13px}
+h3{margin:0 0 8px;font-size:16px}#err{color:var(--fail)}.hidden{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Privacy &amp; GDPR/PDPA Scanner</h1>
+  <p class="sub">Enter a website URL. We check its privacy policy, trackers, consent and forms.</p>
+  <div class="card">
+    <div class="row"><input id="url" placeholder="https://example.com" autofocus>
+    <button id="go">Scan</button></div>
+    <p id="err"></p>
+  </div>
+  <div class="card">
+    <h3>Batch mode: prospect leads</h3>
+    <p class="ref">Upload a CSV with a "domain" column (optional "company"). You get a ZIP with ranked_leads.csv (worst score first) and one PDF per site. Max 50.</p>
+    <div class="row"><input type="file" id="csv" accept=".csv"><button id="batch">Run batch</button></div>
+    <p id="berr" style="color:var(--fail)"></p>
+  </div>
+  <div id="out" class="hidden">
+    <div class="card row" style="align-items:center;justify-content:space-between">
+      <div><div id="score"></div><div class="ref" id="summary"></div></div>
+      <button class="alt" id="pdf">Download PDF report</button>
+    </div>
+    <div id="groups"></div>
+    <p class="ref">Heuristic static scan, not legal advice. JavaScript-loaded trackers may be missed.</p>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = {fail:'var(--fail)', warn:'var(--warn)', pass:'var(--pass)', info:'var(--info)'};
+const ORDER = {fail:0, warn:1, info:2, pass:3};
+let last = null;
+
+function el(tag, text, cls, style){
+  const n = document.createElement(tag);
+  if (text !== undefined) n.textContent = text;   // textContent: site data is never parsed as HTML
+  if (cls) n.className = cls;
+  if (style) n.style.cssText = style;
+  return n;
+}
+
+async function scan(){
+  $('err').textContent = ''; $('go').disabled = true; $('go').textContent = 'Scanning...';
+  try {
+    const r = await fetch('/api/scan', {method:'POST', headers:{'Content-Type':'application/json'},
+                                        body: JSON.stringify({url: $('url').value})});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || 'Scan failed');
+    last = data; render(data);
+  } catch (e) { $('err').textContent = e.message; $('out').classList.add('hidden'); }
+  $('go').disabled = false; $('go').textContent = 'Scan';
+}
+
+function render({meta, findings}){
+  $('score').textContent = meta.score + '/100';
+  const c = k => findings.filter(f => f.status === k).length;
+  $('summary').textContent = `${c('fail')} failed, ${c('warn')} warnings, ${c('pass')} passed` +
+    (meta.trackers.length ? ` | Trackers: ${meta.trackers.join(', ')}` : '');
+  const g = $('groups'); g.replaceChildren();
+  [...new Set(findings.map(f => f.category))].forEach(cat => {
+    const card = el('div', undefined, 'card'); card.append(el('h3', cat));
+    findings.filter(f => f.category === cat)
+      .sort((a, b) => ORDER[a.status] - ORDER[b.status]).forEach(f => {
+        const d = el('div', undefined, 'f');
+        d.append(el('span', f.status.toUpperCase(), 'pill', 'background:' + COLORS[f.status]),
+                 el('span', f.title), el('div', f.ref, 'ref'));
+        if (f.detail && f.status !== 'pass') d.append(el('div', f.detail, 'det'));
+        card.append(d);
+      });
+    g.append(card);
+  });
+  $('out').classList.remove('hidden');
+}
+
+async function pdf(){
+  const r = await fetch('/api/report', {method:'POST', headers:{'Content-Type':'application/json'},
+                                        body: JSON.stringify(last)});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob());
+  a.download = 'privacy-report.pdf'; a.click();
+}
+
+$('batch').onclick = async () => {
+  const f = $('csv').files[0];
+  if (!f) { $('berr').textContent = 'Choose a CSV first'; return; }
+  $('berr').textContent = ''; $('batch').disabled = true; $('batch').textContent = 'Scanning (can take a few minutes)...';
+  try {
+    const fd = new FormData(); fd.append('file', f);
+    const r = await fetch('/api/batch', {method:'POST', body: fd});
+    if (!r.ok) throw new Error((await r.json()).detail || 'Batch failed');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob());
+    a.download = 'ranked-leads.zip'; a.click();
+  } catch (e) { $('berr').textContent = e.message; }
+  $('batch').disabled = false; $('batch').textContent = 'Run batch';
+};
+$('go').onclick = scan; $('pdf').onclick = pdf;
+$('url').addEventListener('keydown', e => { if (e.key === 'Enter') scan(); });
+</script>
+</body>
+</html>
