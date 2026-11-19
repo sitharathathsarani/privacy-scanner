@@ -20,7 +20,7 @@ PASSWORD = os.getenv("APP_PASSWORD")  # set on the host; leave unset for local t
 
 @app.middleware("http")
 async def basic_auth(request: Request, call_next):
-    if PASSWORD:
+    if PASSWORD and request.url.path != "/health":
         ok, auth = False, request.headers.get("authorization", "")
         if auth.startswith("Basic "):
             try:
@@ -109,5 +109,10 @@ def api_batch(request: Request, file: UploadFile = File(...)):
     data = batch.build_zip(batch.run_batch(items))
     return Response(data, media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="ranked-leads.zip"'})
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
 
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
